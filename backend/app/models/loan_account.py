@@ -61,5 +61,9 @@ class LoanAccount(db.Model):
             'tenure': self.tenure
         }
     
+    def to_dict(self):
+        """Alias for to_dict_full"""
+        return self.to_dict_full()
+    
     def __repr__(self):
         return f'<LoanAccount {self.loan_account_id}>'
