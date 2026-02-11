@@ -47,3 +47,7 @@ htmlcov/
 
 # Logs
 *.log
+
+# Session
+flask_session/
+backend/flask_session/
