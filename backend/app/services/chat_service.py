@@ -1,9 +1,11 @@
 import openai
+from openai import OpenAI
 from app.config import Config
 from app.prompts.system_prompt import SYSTEM_PROMPT, INTENT_PATTERNS
 
 # Configure OpenAI
 if Config.OPENAI_API_KEY:
+    # Keep global for compatibility if needed elsewhere, but prefer client
     openai.api_key = Config.OPENAI_API_KEY
 
 class ChatService:
@@ -11,6 +13,7 @@ class ChatService:
     
     def __init__(self):
         self.conversation_history = []
+        self.client = OpenAI(api_key=Config.OPENAI_API_KEY) if Config.OPENAI_API_KEY else None
     
     def detect_intent(self, message):
         """Simple intent detection based on keywords"""
@@ -48,6 +51,15 @@ class ChatService:
                     'context': {**context, 'state': 'collecting_phone', 'intent': 'view_loan_details'}
                 }
             else:
+                # Fallback to LLM for general queries
+                llm_response = self.get_llm_response(user_message, context)
+                if llm_response:
+                    return {
+                        'message': llm_response,
+                        'action': {'type': 'continue'},
+                        'context': context
+                    }
+                    
                 return {
                     'message': "Hello! I'm your Yellow Bank Assistant. I can help you view your loan details. Would you like to check your loan information?",
                     'action': {'type': 'continue'},
@@ -63,6 +75,15 @@ class ChatService:
                     'context': {**context, 'state': 'collecting_dob', 'phone_number': user_message}
                 }
             else:
+                # Fallback to LLM for general queries
+                llm_response = self.get_llm_response(user_message, context)
+                if llm_response:
+                    return {
+                        'message': llm_response,
+                        'action': {'type': 'continue'},
+                        'context': context
+                    }
+
                 return {
                     'message': "Please provide a valid 10-digit phone number without any spaces or special characters.",
                     'action': {'type': 'collect_phone'},
@@ -78,17 +99,52 @@ class ChatService:
                     'context': {'state': 'collecting_phone', 'intent': 'view_loan_details'}
                 }
             
+            # Simple heuristic: if it contains digits, assume it's a date attempt.
+            # If purely text (e.g. "Why do you need this?"), try LLM.
+            if any(char.isdigit() for char in user_message):
+                return {
+                    'message': f"I've received your date of birth. I'll now send an OTP to your registered mobile number. Please wait...",
+                    'action': {'type': 'trigger_otp', 'dob': user_message},
+                    'context': {**context, 'state': 'waiting_otp', 'dob': user_message}
+                }
+            
+            # Fallback to LLM
+            llm_response = self.get_llm_response(user_message, context)
+            if llm_response:
+                return {
+                    'message': llm_response,
+                    'action': {'type': 'continue'},
+                    'context': context
+                }
+                
             return {
-                'message': f"I've received your date of birth. I'll now send an OTP to your registered mobile number. Please wait...",
-                'action': {'type': 'trigger_otp', 'dob': user_message},
-                'context': {**context, 'state': 'waiting_otp', 'dob': user_message}
+                 'message': "Please provide your date of birth in DD/MM/YYYY format.",
+                 'action': {'type': 'continue'},
+                 'context': context
             }
         
         elif state == 'waiting_otp':
+            # If it looks like an OTP (digits), process it.
+            if user_message.isdigit():
+                return {
+                    'message': user_message,
+                    'action': {'type': 'verify_otp', 'otp': user_message},
+                    'context': {**context, 'state': 'verifying_otp'}
+                }
+                
+            # Fallback to LLM
+            llm_response = self.get_llm_response(user_message, context)
+            if llm_response:
+                return {
+                    'message': llm_response,
+                    'action': {'type': 'continue'},
+                    'context': context
+                }
+            
             return {
-                'message': user_message,
-                'action': {'type': 'verify_otp', 'otp': user_message},
-                'context': {**context, 'state': 'verifying_otp'}
+                'message': "Please enter the OTP sent to your mobile number.",
+                'action': {'type': 'continue'},
+                'context': context
             }
         
         elif state == 'authenticated':
@@ -99,6 +155,15 @@ class ChatService:
                     'context': context
                 }
             else:
+                # Fallback to LLM
+                llm_response = self.get_llm_response(user_message, context)
+                if llm_response:
+                    return {
+                        'message': llm_response,
+                        'action': {'type': 'continue'},
+                        'context': context
+                    }
+
                 return {
                     'message': "You're authenticated! What would you like to do?",
                     'action': {'type': 'continue'},
@@ -106,26 +171,78 @@ class ChatService:
                 }
         
         elif state == 'viewing_accounts':
-            # User selected an account
+            # User selected an account (if it's an ID)
+            # Simple check: starts with LA
+            if user_message.upper().startswith('LA'):
+                 return {
+                    'message': f"Fetching details for account {user_message}...",
+                    'action': {'type': 'show_loan_details', 'account_id': user_message},
+                    'context': {**context, 'state': 'viewing_details', 'selected_account': user_message}
+                }
+            
+            # Fallback
+            llm_response = self.get_llm_response(user_message, context)
+            if llm_response:
+                 return {
+                    'message': llm_response,
+                    'action': {'type': 'continue'},
+                    'context': context
+                }
+                
             return {
-                'message': f"Fetching details for account {user_message}...",
-                'action': {'type': 'show_loan_details', 'account_id': user_message},
-                'context': {**context, 'state': 'viewing_details', 'selected_account': user_message}
+                'message': "Please select a loan account to view details.",
+                'action': {'type': 'continue'},
+                'context': context
             }
         
         else:
+            llm_response = self.get_llm_response(user_message, context)
+            if llm_response:
+                 return {
+                    'message': llm_response,
+                    'action': {'type': 'continue'},
+                    'context': context
+                }
+
             return {
                 'message': "I'm here to help! You can ask me about your loan details.",
                 'action': {'type': 'continue'},
                 'context': context
             }
     
+    def get_llm_response(self, user_message, context):
+        """
+        Get response from LLM for fallback scenarios.
+        Uses the configured LLM to answer questions while maintaining context.
+        """
+        if not self.client:
+            return None
+            
+        try:
+            # Short history or relevant context
+            messages = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": f"The user is currently in state: {context.get('state')}. The user's input matched none of the expected strict inputs (like phone number or OTP). Answer their query helpfully. If they are asking why information is needed, explain politely. Do not hallucinate loan data."},
+                {"role": "user", "content": user_message}
+            ]
+            
+            response = self.client.chat.completions.create(
+                model=Config.LLM_MODEL,
+                messages=messages,
+                temperature=0.7,
+                max_tokens=150
+            )
+            return response.choices[0].message.content
+        except Exception as e:
+            print(f"LLM Error: {e}")
+            return None
+
     def process_with_llm(self, user_message, context):
         """
         Process message using LLM (OpenAI/Anthropic).
         This is an alternative to the state machine approach above.
         """
-        if not Config.OPENAI_API_KEY:
+        if not self.client:
             return self.process_message(user_message, context)
         
         try:
@@ -138,7 +255,7 @@ class ChatService:
             ]
             
             # Call OpenAI
-            response = openai.ChatCompletion.create(
+            response = self.client.chat.completions.create(
                 model=Config.LLM_MODEL,
                 messages=messages,
                 temperature=0.7,
